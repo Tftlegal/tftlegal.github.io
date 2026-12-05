@@ -414,8 +414,7 @@ Cilium отдаёт детальные метрики на порту **9223** (
 
 ```bash
 # Найдите Pod Cilium на целевом узле
-CILIUM_POD=$(kubectl get pods -n kube-system -l k8s-app=cilium \
-  -o jsonpath='{.items[?(@.spec.nodeName=="<WORKER>")].metadata.name}')
+CILIUM_POD=$(kubectl get pods -n kube-system -l k8s-app=cilium -o jsonpath='{.items[?(@.spec.nodeName=="<WORKER>")].metadata.name}')
 
 # Запросите метрики (из узла или через port-forward)
 kubectl port-forward -n kube-system pod/$CILIUM_POD 9223:9223 & curl -s http://localhost:9223/metrics | grep '^cilium_network_flow_bytes_total'
@@ -455,8 +454,7 @@ topk(10,
 
 ```bash
 # Calico eBPF mode: check available metrics
-CALICO_POD=$(kubectl get pods -n kube-system -l k8s-app=calico-node \
-  -o jsonpath='{.items[?(@.spec.nodeName=="<WORKER>")].metadata.name}')
+CALICO_POD=$(kubectl get pods -n kube-system -l k8s-app=calico-node -o jsonpath='{.items[?(@.spec.nodeName=="<WORKER>")].metadata.name}')
 
 kubectl port-forward -n kube-system pod/$CALICO_POD 9093:9093 &
 curl -s http://localhost:9093/metrics | grep -E '^felix_'
@@ -581,8 +579,17 @@ sleep 300   # 5-min window
 iptables -t nat -L -v -n > /tmp/nat_t2.txt
 
 # 2) Diff (bytes delta per rule)
-diff /tmp/nat_t1.txt /tmp/nat_t2.txt | grep '^>' | awk '{print $1, $5, $6}' \
-  | sort -rn | head -10
+diff /tmp/nat_t1.txt /tmp/nat_t2.txt | grep '^>' | awk '{print $2, $3, $4}'   | sort -rn | head -10
+```
+```
+8648 519K KUBE-NODEPORTS
+8062 485K RETURN
+453K 27M cali-POSTROUTING
+180K 11M DOCKER
+153K 9176K DOCKER
+32M 1923M KUBE-SERVICES
+32M 1923M cali-OUTPUT
+32M 1923M cali-fip-dnat
 ```
 
 ### Calico eBPF path
@@ -635,18 +642,15 @@ nft -s list table ip nat > /tmp/nft_t1.txt 2>/dev/null || true
 kill $VN_PID $NH_PID 2>/dev/null || true
 
 echo "=== Delta (top 10 by bytes) ==="
-diff /tmp/nft_t0.txt /tmp/nft_t1.txt 2>/dev/null \
-  | awk '/^>/{print $1, $5, $6}' | sort -rn | head -10
+diff /tmp/nft_t0.txt /tmp/nft_t1.txt 2>/dev/null | awk '/^>/{print $2, $3, $4}' | sort -rn | head -10
 
 echo "=== Cilium metrics (if applicable) ==="
-CILIUM_POD=$(kubectl get pods -n kube-system -l k8s-app=cilium \
-  -o jsonpath='{.items[?(@.spec.nodeName=="'"$NODE"'")].metadata.name}' 2>/dev/null)
+CILIUM_POD=$(kubectl get pods -n kube-system -l k8s-app=cilium -o jsonpath='{.items[?(@.spec.nodeName=="'"$NODE"'")].metadata.name}' 2>/dev/null)
 if [[ -n "${CILIUM_POD:-}" ]]; then
   kubectl port-forward -n kube-system pod/"$CILIUM_POD" 9223:9223 &
   PF_PID=$!
   sleep 2
-  curl -s http://localhost:9223/metrics \
-    | grep '^cilium_network_flow_bytes_total' > /tmp/cilium_metrics.txt
+  curl -s http://localhost:9223/metrics | grep '^cilium_network_flow_bytes_total' > /tmp/cilium_metrics.txt
   kill $PF_PID 2>/dev/null
 fi
 
@@ -658,10 +662,6 @@ echo "Done. Artifacts: /tmp/nft_t0.txt /tmp/nft_t1.txt /tmp/cilium_metrics.txt"
 > - `nft -s` / `iptables -v` output contains IP:port pairs → **do not** commit to CI logs without redaction (A09).
 > - `port-forward` opens a local TCP socket; bind to `127.0.0.1` (default) and kill promptly to limit exposure window (A03).
 > - Limit `hubble observe` / `cilium monitor` output with `--limit` or `| head` to prevent memory exhaustion (A06).
-
----
-
-Поскольку вы просите **технический перевод всего текста на русский**, я представлю его структурировано, сохраняя технический сленг и терминологию.
 
 ---
 
