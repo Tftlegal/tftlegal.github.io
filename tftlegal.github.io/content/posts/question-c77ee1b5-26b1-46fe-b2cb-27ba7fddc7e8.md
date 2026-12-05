@@ -16,7 +16,7 @@ tldr: "933820173"
 
 ---
 
-<img src="https://frontend-cdn.perplexity.ai/_agi_assets/marketing/hub/brand/logos/2026-10-21/perplexity-horizontal-lockup-offblack.png" style="height:48px;margin-right:32px"/>
+<img src="https://img.sytes.ru/background.jpg" style="height:48px;margin-right:32px"/>
 
 # Как в куберентис посмотреть какие поды утилизируют больше всего сетевой трафик на воркере worker001p
 
