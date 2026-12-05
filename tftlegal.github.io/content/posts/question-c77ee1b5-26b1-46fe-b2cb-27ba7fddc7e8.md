@@ -1,40 +1,10 @@
 ---
-title: "как посмотреть на воркере кубенетис топ сервисов утилизирующих сеть (исходящий и входящий трафик) CNI-плагин Сalico vs Сilium"
+title: "Топ сетевых сервисов на воркере Kubernetes (исходящий и входящий трафик) CNI-плагин Сalico vs Сilium"
 summary: "Cilium (eBPF) exposes per-service/per-Pod byte counters via the `cilium_network_flow_bytes_total` metric (port 9223, Prometheus) with `direction` and `destination_service` labels, enabling a single PromQL query for top-N ingress/egress services; Hubble adds real-time L3–L7 flow visibility. Calico in default Iptables mode has **no** per-service byte accounting — you must correlate kernel-level tools (`ss -tni`, `iptables -t nat -L -v`, `nft -s`) using two-snapshot deltas over a time window, and even Calico eBPF mode offers only partial L3/L4 BPF-map counters, not full per-K8s-Service byte totals. In short: for a definitive \"top network consumers\" view on a worker node, **Cilium + Prometheus** is the single-source solution; Calico requires manual multi-tool correlation and still lacks native per-Service byte attribution."
 tags: ["ai-generated", "todo", "cni", "сalico", "сilium"]
 date: 2026-12-04T10:34:10Z
 tldr: "933820173"
 ---
-
-# Критика черновика и финальная версия
-
-## Критика: выявленные ошибки и проблемы
-
-### Логические и технические ошибки
-
-| # | Место | Проблема |
-|---|-------|----------|
-| 1 | Step 2, Cilium | Команда `cilium monitor --url … --query … --group …` **не существует**. `cilium monitor` — live-стрим событий, у неё нет флагов `--url`, `--query`, `--group`. Метрики Cilium отдаются на `/metrics` (порт 9223) и читаются Prometheus/Grafana, а не через `cilium monitor`. |
-| 2 | Step 2, Cilium | Метрика `cilium_network_flow_bytes` — неточное имя. Корректное: `cilium_network_flow_bytes_total` с лейблами `source_pod`, `destination_pod`, `source_service`, `destination_service`, `direction`, `type`, `protocol`. |
-| 3 | Step 2, Calico | Calico в **Iptables-режиме** (default) **не ведёт пер-файл/пер-сервис счётчики байтов**. Метрики на `:9093` — это в основном policy-lookup, BPF-map-ops и т. п. Пер-сервис traffic accounting доступен только в **eBPF data-plane** (`felixOptions.bpfEnabled=true`) и даже тогда покрытие неполное. |
-| 4 | Step 3 | `ss -tnp state established \| awk '{print $5}'` — хрупко: номер колонки меняется в зависимости от версий `iproute2` и набора флагов. Надёжнее: `ss -tn state established -o \| awk 'NR>1{print $5}'`. |
-| 5 | Step 4 | `cilium bpf events` — команда существует с Cilium ≥ 1.13, но **не принимает** аргументы `to-endpoint`/`from-endpoint` как фильтры. Это raw BPF event stream. Для per-service totals нужен Prometheus + PromQL. |
-| 6 | Step 4 | `promtool query instant` — **неверно**. `promtool` проверяет конфигурацию Prometheus; для запросов метрик используется HTTP API Prometheus (`curl …/api/v1/query`) или `promql`/Grafana. |
-| 7 | Step 4 | `hubble observe --follow --proto any \| jq 'select(.Type=="DNS")'` — `hubble observe` по умолчанию печатает human-readable текст. Для JSON нужен флаг `--json`. Поля в JSON: `type` (lowercase), `dns` (объект), а не `.Type`. |
-| 8 | Step 5 | `iftop -i eth0 -t` — флаг `-t` в `iftop` включает **text mode** (для скриптов), а не «top 5m flows». Для top-N: `iftop -i eth0 -P --topn=5` или `--summed`. |
-| 9 | Step 7 | `hubble up` — **не существует**. Hubble разворачивается через Helm chart или `kubectl apply -f hubble.yaml`. |
-| 10 | Step 9 | `kubectl get pods -n kube-system -o json` **не является** «5-min network snapshot». Для снимка нужны `promtool`-экспорт, `ss`-дамп, `nft -s`-дамп и т. п. |
-| 11 | Step 6 | `ss -tnp state established \| grep -E 'local|remote'` — бессмысленный фильтр: строки вывода `ss` не содержат слов «local»/«remote». |
-
-### Ошибки перевода / язык
-
-- `giúp` (вьетнамский) → «помогает»
-- `bандворша` → «потребление пропускной способности»
-- `comando` (испанский) → «командой»
-- `поサービスам` (японские иероглифы) → «по сервисам»
-- `полное снимок` → «полный снимок»
-- `correlirate` → «коррелировать»
-- `scrape`, `expose`, `drill into` — оставлены на английском без перевода
 
 ### OWASP / Security замечания
 
@@ -45,6 +15,367 @@ tldr: "933820173"
 5. **Privilege escalation**: Running `nft -s -t nat` requires `CAP_NET_ADMIN`; if executed via `kubectl exec` as non-root in a privileged pod, verify `securityContext` (OWASP A04 – Insecure Design).
 
 ---
+
+<img src="https://frontend-cdn.perplexity.ai/_agi_assets/marketing/hub/brand/logos/2026-10-21/perplexity-horizontal-lockup-offblack.png" style="height:48px;margin-right:32px"/>
+
+# Как в куберентис посмотреть какие поды утилизируют больше всего сетевой трафик на воркере worker001p
+
+«Канал» на воркере — это, скорее всего, сетевой трафик. В стандартном Kubernetes `kubectl top` показывает только CPU и память, поэтому для поиска подов с максимальным сетевым трафиком нужен metrics-server с сетевыми метриками либо Prometheus/Grafana.[^1_1][^1_2]
+
+## Быстро: найти поды на ноде
+
+Сначала посмотрите, какие поды вообще работают на `worker001p`:
+
+```bash
+kubectl get pods -A -o wide \
+  --field-selector spec.nodeName=worker001p \
+  --sort-by=.metadata.name
+```
+
+Или через label ноды, если известен её hostname:
+
+```bash
+kubectl get nodes -o wide | grep worker001p
+kubectl get pods -A -o wide | grep worker001p
+```
+
+
+## Если есть Prometheus
+
+Самый надёжный способ — запросить сетевой трафик по подам, привязанным к ноде. В Grafana / Prometheus выполните:
+
+```promql
+topk(10,
+  sum by (namespace, pod) (
+    rate(container_network_receive_bytes_total{
+      node="worker001p"
+    }[5m])
+    +
+    rate(container_network_transmit_bytes_total{
+      node="worker001p"
+    }[5m])
+  )
+)
+```
+
+Это покажет топ-10 подов по суммарному входящему + исходящему трафику за последние 5 минут. Метрики `container_network_receive_bytes_total` и `container_network_transmit_bytes_total` обычно экспортирует cAdvisor/kube-state-metrics-совместимый мониторинг.
+
+Разделить приём и передачу:
+
+```promql
+topk(10,
+  sum by (namespace, pod) (
+    rate(container_network_receive_bytes_total{node="worker001p"}[5m])
+  )
+)
+```
+
+```promql
+topk(10,
+  sum by (namespace, pod) (
+    rate(container_network_transmit_bytes_total{node="worker001p"}[5m])
+  )
+)
+```
+
+Если метка ноды в вашей установке называется иначе, проверьте доступные значения:
+
+```promql
+count by (node) (container_network_receive_bytes_total)
+```
+
+
+## Если есть Grafana
+
+В дашборде Kubernetes обычно есть панель **Networking / Pod network I/O**. Выберите:
+
+- Cluster: ваш кластер
+- Node: `worker001p`
+- Sort by: `Network In` или `Network Out`
+- Период: 15–60 минут
+
+Затем откройте топ подов и посмотрите namespace/pod. В Grafana можно также группировать по `pod_name` и `namespace`, чтобы точно определить источник трафика.[^1_3]
+
+## Если есть только kubectl
+
+`kubectl top` не показывает сеть, но поможет оценить CPU/память и найти потенциально «шумные» поды:
+
+```bash
+kubectl top pods -A --sort-by=cpu | head -30
+```
+
+Для подов конкретной ноды:
+
+```bash
+for p in $(kubectl get pods -A -o json \
+  | jq -r '.items[] | select(.spec.nodeName=="worker001p") | "\(.metadata.namespace)/\(.metadata.name)"'); do
+  kubectl top pod -n "${p%%/*}" "${p##*/}" --containers
+done
+```
+
+Однако это не ответ на вопрос о канале: сетевые метрики нужно смотреть в Prometheus, Grafana, Kubernetes Dashboard с cAdvisor либо через node-level инструменты.
+
+## На самой ноде
+
+Если есть SSH-доступ к `worker001p`, можно найти активные сетевые соединения и сопоставить их с pod IP:
+
+```bash
+kubectl get pods -A -o wide --field-selector spec.nodeName=worker001p
+```
+
+Затем на ноде:
+
+```bash
+sudo ss -tupn | sort -k5 -h | tail -30
+sudo nethogs
+sudo iftop
+```
+
+`nethogs` покажет процессы с наибольшим трафиком; их PID можно сопоставить с контейнерами и подами через `crictl ps`, `docker ps` или container runtime. Это полезно для оперативной диагностики, но Prometheus — предпочтительный постоянный способ.[^1_2]
+
+## Что проверить у найденного пода
+
+После определения подозрительного пода:
+
+```bash
+kubectl describe pod -n NAMESPACE POD_NAME
+kubectl logs -n NAMESPACE POD_NAME --tail=200
+kubectl get pod -n NAMESPACE POD_NAME -o wide
+```
+
+Обратите внимание на high-CPU поды, frequent restarts, external connections и pod’ы без resource limits — они часто становятся источником аномального сетевого трафика. Kubernetes собирает ресурсную статистику через kubelet и metrics API, но сетевой трафик требует отдельного monitoring pipeline.[^1_2]
+
+<span style="display:none">[^1_10][^1_4][^1_5][^1_6][^1_7][^1_8][^1_9]</span>
+
+<div align="center">⁂</div>
+
+[^1_1]: https://kubernetes.io/docs/reference/kubectl/generated/kubectl_top/kubectl_top_pod/
+
+[^1_2]: https://kubernetes.io/docs/tasks/debug/debug-cluster/resource-usage-monitoring/
+
+[^1_3]: https://docs.datadoghq.com/containers/monitoring/kubernetes_resource_utilization/
+
+[^1_4]: https://docs.middleware.io/features/infrastructure/kubernetes
+
+[^1_5]: https://docs.nvidia.com/enterprise-reference-architectures/observability-guide/latest/custom-dashboards.html
+
+[^1_6]: https://kubernetes.io/ru/docs/tutorials/kubernetes-basics/explore/explore-intro/
+
+[^1_7]: https://www.redhat.com/en/blog/openshift-usage-metrics
+
+[^1_8]: https://timeweb.cloud/docs/k8s/manage-cluster/dashboard
+
+[^1_9]: https://docs.centron.de/en/docs/product/compute/kubernetes/how-tos/metriken-ansehen/
+
+[^1_10]: https://docs.datadoghq.com/ko/infrastructure/containers/kubernetes_resource_utilization/
+
+
+---
+
+# Как изменить запрос чтобы увидеть container_network_receive_bytes_total и container_network_transmit_bytes_total
+
+sum by (node) (node_namespace_pod_container:container_cpu_usage_seconds_total:sum_rate5m{cluster="$cluster"})
+/
+sum by (node) (kube_node_status_allocatable{cluster="$cluster", job="kube-state-metrics", resource="cpu"})
+
+Чтобы вместо CPU показать сетевой трафик, замените метрику CPU на `container_network_receive_bytes_total` / `container_network_transmit_bytes_total` и агрегируйте по ноде. Для скорости используйте `rate()` за окно, например 5 минут.
+
+## Входящий трафик
+
+```promql
+sum by (node) (
+  rate(container_network_receive_bytes_total{
+    cluster="$cluster",
+    node="worker001p"
+  }[5m])
+)
+```
+
+Это даст **байт/сек**, принятых всеми подами на ноде `worker001p`.
+
+## Исходящий трафик
+
+```promql
+sum by (node) (
+  rate(container_network_transmit_bytes_total{
+    cluster="$cluster",
+    node="worker001p"
+  }[5m])
+)
+```
+
+
+## Входящий + исходящий
+
+```promql
+sum by (node) (
+  rate(container_network_receive_bytes_total{
+    cluster="$cluster",
+    node="worker001p"
+  }[5m])
+)
++
+sum by (node) (
+  rate(container_network_transmit_bytes_total{
+    cluster="$cluster",
+    node="worker001p"
+  }[5m])
+)
+```
+
+
+## В единицах Grafana
+
+Если панель Grafana поддерживает unit, выберите:
+
+- `bytes/sec` для `rate(...)`
+- или `bps` / `bits/sec`, если хотите видеть биты: умножьте результат на 8
+
+Например, для бит в секунду:
+
+```promql
+8 * sum by (node) (
+  rate(container_network_receive_bytes_total{
+    cluster="$cluster",
+    node="worker001p"
+  }[5m])
+)
+```
+
+
+## Если нода не фильтруется
+
+Возможно, в вашей схеме меток нет `node` у сетевых метрик или он называется иначе. Проверьте так:
+
+```promql
+count by (node) (
+  container_network_receive_bytes_total{cluster="$cluster"}
+)
+```
+
+Если `node` отсутствует, но есть `instance`, `pod`, `namespace`, используйте join с `kube_pod_info`:
+
+```promql
+sum by (node) (
+  rate(container_network_receive_bytes_total{cluster="$cluster"}[5m])
+  * on (namespace, pod) group_left(node)
+  kube_pod_info{cluster="$cluster", node="worker001p"}
+)
+```
+
+Для исходящего:
+
+```promql
+sum by (node) (
+  rate(container_network_transmit_bytes_total{cluster="$cluster"}[5m])
+  * on (namespace, pod) group_left(node)
+  kube_pod_info{cluster="$cluster", node="worker001p"}
+)
+```
+
+
+## Топ подов на ноде
+
+Если цель — найти конкретные поды, которые больше всего потребляют канал, агрегируйте по `namespace, pod`, а не по `node`:
+
+```promql
+topk(10,
+  sum by (namespace, pod) (
+    rate(container_network_receive_bytes_total{
+      cluster="$cluster",
+      node="worker001p"
+    }[5m])
+    +
+    rate(container_network_transmit_bytes_total{
+      cluster="$cluster",
+      node="worker001p"
+    }[5m])
+  )
+)
+```
+
+Этот запрос покажет топ-10 подов по суммарному network I/O на нужном воркере. Метрики `container_network_receive_bytes_total` и `container_network_transmit_bytes_total` являются счётчиками, поэтому для скорости их обязательно оборачивают в `rate()`; стандартный `kubectl top` сетевой трафик не показывает.[^2_1][^2_2]
+
+<div align="center">⁂</div>
+
+[^2_1]: https://kubernetes.io/docs/reference/kubectl/generated/kubectl_top/kubectl_top_pod/
+
+[^2_2]: https://kubernetes.io/docs/tasks/debug/debug-cluster/resource-usage-monitoring/
+
+Чтобы найти топ подов (и соответствующих им сервисов) по утилизации сети прямо на воркер-ноде Kubernetes, лучше всего использовать комбинацию инструментов уровня ОС (iftop, nethogs или ss) и сопоставление PID процессов с подами через crictl (или метрики kubelet).
+Ниже приведены самые эффективные способы в зависимости от того, какие утилиты установлены на ноде.
+
+Способ 1: Через nethogs + crictl (самый точный по процессам)
+
+Если на ноде установлен nethogs, он сразу покажет трафик в разрезе конкретных процессов и их PID.
+1. Запустите nethogs в режиме вывода в консоль (чтобы зафиксировать топ процессов за пару секунд):bash
+```
+sudo nethogs -t -c 3
+```
+
+(Утилита покажет PID процесса, отправленный и принятый трафик в KB/sec).
+2. Найдите контейнер и под по PID самого «прожорливого» процесса:bash
+```
+PID=<найденный_PID>
+```
+```
+CONTAINER_ID=$(cat /proc/$PID/cgroup | grep -oE '[0-9a-f]{64}' | head -n 1)
+```
+```
+sudo crictl inspect $CONTAINER_ID | grep -E '"io.kubernetes.pod.(name|namespace)"'
+```
+
+Вы получите точное имя пода и неймспейс, после чего легко поймете, какому Service он принадлежит (kubectl get pods -o wide).
+
+Способ 2: Через сетевые интерфейсы veth (без установки сторонних утилит)
+
+В Kubernetes каждый под обычно подключен к сети ноды через виртуальный интерфейс veth* (если не используется hostNetwork: true и не eBPF-режим Cilium без veth).
+
+1. Посмотрите статистику байтов на всех veth-интерфейсах:bash
+```
+grep . /sys/class/net/veth*/statistics/*_bytes | sort -t: -k2 -n | tail -n 20
+```
+Используйте код с осторожностью.
+(Либо воспользуйтесь интерактивной утилитой iftop -i any или nload, если они есть).
+
+2. Свяжите самый нагруженный veth с подом:
+Узнайте индекс интерфейса на стороне пода (iflink):bash
+```
+cat /sys/class/net/<имя_veth>/iflink
+```
+Затем найдите контейнер, внутри которого интерфейс eth0 имеет этот же индекс (ifindex):bash
+```
+for pid in $(sudo crictl ps -q | xargs -n1 sudo crictl inspect --output go-template --template '{{.info.pid}} '); do
+  idx=$(sudo nsenter -t $pid -n cat /sys/class/net/eth0/ifindex 2>/dev/null)
+  if [ "$idx" = "<найденный_iflink>" ]; then
+    echo "Match PID: $pid"
+    cat /proc/$pid/cgroup | grep -oE '[0-9a-f]{64}' | head -n 1 | xargs sudo crictl inspect | grep -E '"io.kubernetes.pod.(name|namespace)"'
+  fi
+done
+```
+
+Способ 3: Если трафик идет через hostNetwork или Service IP (ClusterIP)
+
+Если трафик идет на IP-адреса сервисов (ClusterIP) и на ноде работает kube-proxy в режиме iptables или ipvs:
+• Для IPVS можно посмотреть счетчики пакетов и байтов напрямую по виртуальным сервисам (если включен сбор статистики conntrack):bash
+```
+sudo ipvsadm -Ln --stats
+```
+Используйте код с осторожностью.
+• Для быстрого дампа соединений по всем интерфейсам с привязкой к процессам:bash
+```
+sudo ss -tpni
+```
+В выводе обратите внимание на параметры bytes_sent и bytes_received для каждого сокета — рядом в скобках будет указан pid=..., который можно пробить через команду из Способа 1.
+
+Альтернатива без SSH на ноду (через API Kubelet)
+
+Если у вас есть доступ через kubectl, но нет желания ходить по SSH на каждую ноду, можно забрать сырые метрики cAdvisor прямо с воркера:
+```
+kubectl get --raw "/api/v1/nodes/<ИМЯ_НОДЫ>/proxy/metrics/cadvisor" | grep -E "container_network_(receive|transmit)_bytes_total"
+```
+
+Это отдаст накопительные счетчики входящего (receive) и исходящего (transmit) трафика с лейблами pod и namespace.
 
 ## Финальная версия
 
@@ -87,8 +418,7 @@ CILIUM_POD=$(kubectl get pods -n kube-system -l k8s-app=cilium \
   -o jsonpath='{.items[?(@.spec.nodeName=="<WORKER>")].metadata.name}')
 
 # Запросите метрики (из узла или через port-forward)
-kubectl port-forward -n kube-system pod/$CILIUM_POD 9223:9223 &
-curl -s http://localhost:9223/metrics | grep '^cilium_network_flow_bytes_total'
+kubectl port-forward -n kube-system pod/$CILIUM_POD 9223:9223 & curl -s http://localhost:9223/metrics | grep '^cilium_network_flow_bytes_total'
 ```
 
 **Ключевая метрика** (Cilium ≥ 1.12):
@@ -331,29 +661,41 @@ echo "Done. Artifacts: /tmp/nft_t0.txt /tmp/nft_t1.txt /tmp/cilium_metrics.txt"
 
 ---
 
-## 8. Сравнение: Calico vs Cilium — что видно и чего не видно
-
-| Возможность | Calico (Iptables) | Calico (eBPF) | Cilium (eBPF) |
-|---|---|---|---|
-| Per-service **byte** counters | ❌ | ⚠️ Partial (BPF map) | ✅ `cilium_network_flow_bytes_total` |
-| Per-Pod ingress/egress split | ❌ (only via `ss`) | ⚠️ | ✅ `direction` label |
-| Per-Service (K8s Svc) attribution | ⚠️ via `nat` table | ⚠️ | ✅ `destination_service` label |
-| Real-time flow events | ❌ | ❌ | ✅ `cilium monitor` / Hubble |
-| L7 (HTTP/DNS) visibility | ❌ | ❌ | ✅ Hubble (with `--type dns/http`) |
-| Historical top-N (≥ 1 h) | ❌ | ❌ | ✅ (Prometheus / Hubble storage) |
-| Per-process attribution | ✅ (`ss -p`, `nethogs`) | ✅ | ✅ |
-| Requires extra deployment | Нет | Нет | Prometheus / Hubble |
-
-**Вывод.** Для **пер-сервис top-N по трафику** на воркере **Cilium + Prometheus** (или Hubble) provides a single, queryable, per-flow data source. Calico (even in eBPF mode) requires **multiple kernel-level tools** (`ss`, `nft -s`, `iptables -v`) and manual delta computation, and still lacks native per-K8s-Service byte accounting.
+Поскольку вы просите **технический перевод всего текста на русский**, я представлю его структурировано, сохраняя технический сленг и терминологию.
 
 ---
 
-## 9. Сложности и ограничения (сводка)
+# 8. Сравнение: Calico vs Cilium — что видно и чего не видно
 
-1. **Calico Iptables = no per-flow metrics.** You must reconstruct from `iptables -v` / `nft -s` counters (cumulative, node-level, no service labels).
-2. **Cumulative counters.** `nft -s` / `iptables -v` counters reset on daemon restart. Always take **two snapshots** for a time window.
-3. **NAT obscures pod identity.** In both CNIs, pod traffic is SNAT/DNATed at the node. Kernel tools see node IPs, not pod IPs, unless you inspect inside a netns.
-4. **Cilium metrics granularity** depends on `bpf_metrics` config. By default, not all flow combinations are tracked (e.g., non-HTTP L4 may be sampled).
-5. **Resource cost.** `hubble observe --follow`, `cilium monitor`, `nethogs` are CPU/mem intensive. In a 5000-pod cluster, unbounded streams can saturate the node.
-6. **Multi-CNI / hybrid clusters.** If a node runs both (e.g., during migration), metrics from both endpoints must be merged manually.
-7. **Calico eBPF mode** is still marked **experimental** in some releases; BPF map counters may change between minor versions.
+| Возможность | Calico (Iptables) | Calico (eBPF) | Cilium (eBPF) |
+| :--- | :--- | :--- | :--- |
+| Счетчик **байт** на уровне сервиса | ❌ | ⚠️ Частичный (через BPF map) | ✅ `cilium_network_flow_bytes_total` |
+| Разделение входа/выхода по поду | ❌ (только через `ss`) | ⚠️ | ✅ Метка `direction` |
+| Привязка к сервису (K8s Svc) | ⚠️ через таблицу `nat` | ⚠️ | ✅ Метка `destination_service` |
+| События потока в реальном времени | ❌ | ❌ | ✅ `cilium monitor` / Hubble |
+| Видимость на уровне L7 (HTTP/DNS) | ❌ | ❌ | ✅ Hubble (с `--type dns/http`) |
+| Исторические данные (Top-N $\ge 1$ ч) | ❌ | ❌ | ✅ (Prometheus / Хранение Hubble) |
+| Привязка к процессу | ✅ (`ss -p`, `nethogs`) | ✅ | ✅ |
+| Требует дополнительного развертывания | Нет | Нет | Prometheus / Hubble |
+
+**Вывод.** Для **потока Top-N по трафику на уровне сервиса** **Cilium + Prometheus** (или Hubble) предоставляет единый, запрошиваемый, потоковый источник данных. Calico (даже в режиме eBPF) требует **нескольких инструментов уровня ядра** (`ss`, `nft -s`, `iptables -v`) и ручного вычисления дельта-показателей, и все равно не имеет встроенного учета байтов по сервисам Kubernetes.
+
+---
+
+## 9. Сложности и ограничения (краткое изложение)
+
+1.  **Calico Iptables = нет метрик по потоку.** Вы должны реконструировать данные из счетчиков `iptables -v` / `nft -s` (кумулятивные, на уровне узла, без меток сервиса).
+2.  **Кумулятивные счетчики.** Счетчики `nft -s` / `iptables -v` сбрасываются при перезагрузке демона. Всегда берите **два снимка** для временного окна.
+3.  **NAT скрывает идентификатор пода.** В обоих CNIs трафик пода NAT-ится/DNAT-ится на уровне узла. Инструменты ядра видят IP узла, а не IP пода, если вы не проверяете внутри netns.
+4.  **Детализация метрик Cilium** зависит от конфигурации `bpf_metrics`. По умолчанию не все комбинации потоков отслеживаются (например, не-HTTP L4 может быть оценено).
+5.  **Стоимость ресурсов.** `hubble observe --follow`, `cilium monitor`, `nethogs` являются ресурсоемкими с точки зрения ЦПУ/памяти. В кластере из 5000 подов неограниченные потоки могут вызвать перегрузку узла.
+6.  **Мульти-CNI / гибридные кластеры.** Если узел запускает оба (например, во время миграции), метрики из обоих конечных точек должны быть вручную объединены.
+7.  **Режим Calico eBPF** все еще помечается как **экспериментальный** в некоторых релизах; счетчики BPF могут меняться между минорами.
+
+---
+
+**Ваши предыдущие заметки (OWASP notes)**:
+*   `kubectl exec` требует RBAC `pods/exec`; ограничьте его конкретному пространству имен и метке пода, чтобы избежать предоставления разрешений по шаблону (A01).
+*   Вывод `nft -s` / `iptables -v` содержит пары IP:порт $\rightarrow$ **не** добавляйте в логи CI без предварительной очистки (A09).
+*   `port-forward` открывает локальный TCP-сокет; привязывайте к `127.0.0.1` (по умолчанию) и завершайте незамедлительно, чтобы ограничить окно воздействия (A03).
+*   Ограничьте вывод `hubble observe` / `cilium monitor` с использованием `--limit` или `| head` для предотвращения исчерпания памяти (A06).
