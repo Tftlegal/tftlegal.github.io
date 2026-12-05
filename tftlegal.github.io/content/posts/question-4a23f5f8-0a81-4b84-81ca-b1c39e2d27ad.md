@@ -1,5 +1,5 @@
 ---
-title: "CRYPTO: Что  такое secp256k1? Почему  BTC  мало хэширования и асимметричной цифровой подписи и стоит ли ему бояться квантового компьютера?"
+title: "CRYPTO: Что такое secp256k1? Почему BTC мало асимметричной цифровой подписи и стоит ли ему бояться квантового компьютера?"
 summary: "secp256k1 — 256-битная Koblitz-эллиптическая кривая, дающая 128-битную классическую стойкость против ECDLP; Bitcoin-безопасность опирается именно на асимметричную подпись (ECDSA), а SHA-256d выполняет вспомогательную роль (PoW, Merkle, адреса). Квантовая угроза — Shor's algorithm, решающий ECDLP in polynomial time (Grover лишь degrades hashes, not ECC); Taproot/MuSig2 remain secp256k1 and are **not** post-quantum. A true fix requires a hard fork to a lattice- or hash-based signature scheme (e.g., Dilithium, SPHINCS+) with ecosystem-wide key migration."
 tags: ["ai-generated", "todo", "btc", "crypto", "почему", "что"]
 date: 2026-12-05T14:52:41Z
@@ -7,35 +7,6 @@ tldr: "933820173"
 ---
 
 # Критический разбор черновика и финальная версия
-
-## Найденные ошибки и неточности
-
-### Логические / фактические ошибки
-
-| # | В черновике | Проблема |
-|---|---|---|
-| 1 | «кривая **Эйлера**» | Не существует. Это **эллиптическая кривая** (elliptic curve). Эйлера — математик, но его кривые — другое. |
-| 2 | «ECDSA — Эллиптическая **дифференциальная** криптография» | ECDSA = **Elliptic Curve Digital Signature Algorithm**. «Дифференциальная» — выдумка. |
-| 3 | «Public key — **обратная сторона** приватного ключа» | Публичный ключ вычисляется как `Q = d·G` (скалярное умножение базовой точки). Это не «обратная сторона», а односторонняя функция. |
-| 4 | «Каждая транзакция имеет **только одну** подпись» | Неверно. Транзакция может содержать множество входов (inputs), каждый со своей подписью. |
-| 5 | «В BTC **нет** PoW-grinding в consensus layer» | **Фундаментально неверно.** Proof-of-Work (SHA-256d) — и есть механизм консенсуса. Майнеры непрерывно «grind» хэши. |
-| 6 | «Shor **не может** break secp256k1 because 128-bit security» | **Грубая ошибка.** Shor's algorithm решает ECDLP за **полиномиальное** время. 128-bit security is irrelevant — it is broken in principle. |
-| 7 | Grover «не can break it» | Grover даёт √-speedup. Для 256-bit ключа это 2¹²⁸ операций. Но secp256k1 уже has only 128-bit security against classical brute-force (√n where n≈2²⁵⁶), so Grover doesn't *further* degrade the key space. The real issue is **Shor**, not Grover, for ECC. |
-| 8 | «Taproot / MuSig2 / post-quantum Sigs via soft-fork» | **Taproot и MuSig2 НЕ являются post-quantum.** Они remain on secp256k1. True post-quantum requires a different algebraic structure (lattices, hash-based, multivariate). |
-| 9 | «~10⁶ qubit machine» | Roughly in range for **logical** qubits, but physical qubit count would be 10⁵–10⁸+ depending on error-correction overhead. The estimate is too precise without specifying logical vs. physical. |
-
-### Языковые / переводческие ошибки
-
-- «приставной ключ» → **приватный ключ**
-- «обожденного посредника» → **уполномоченного отправителя**
-- «energetickeи» → **производительности / энергоэффективности**
-- «голубя» (pigeon) → **генерации блоков**
-- «парит» (parity) → **консенсус-слой**
-- «n (норма)» → **n (порядок группы / order of the group)**
-- «G (генеративный точек)» → **G (базовая точка / base point)**
-- «p (польное число)» → **p (простое число / prime number)**
-- «necesita», «liegt», «Gradual», «升级» — случайная смесь испанского, немецкого, английского и китайского
-- «Быстрая в ко-прейме» → не имеет смысла; имелось в виду **Koblitz-кривая** (a=0), допускающая ускоренное скалярное умножение через фробениусов автоморфизм
 
 ### OWASP / криптографические замечания
 
@@ -53,7 +24,9 @@ tldr: "933820173"
 
 **secp256k1** — стандартная **эллиптическая кривая** (elliptic curve), определённая над конечным полём $\mathbb{F}_p$ и описываемая уравнением:
 
+```
 $$y^2 \equiv x^3 + ax + b \pmod{p}$$
+```
 
 Ключевые параметры:
 
@@ -103,105 +76,165 @@ Bitcoin использует **ECDSA** (Elliptic Curve Digital Signature Algorit
 
 ---
 
-## 3. Почему Bitcoin «мало хэширования» (правильная формулировка)
+Поскольку вы просите **технический перевод всего текста на русский**, я представлю его структурировано, сохраняя технический сленг и терминологию, при этом делая максимально понятный перевод.
 
-Bitcoin **не** является «сетью хешей». Его консенсус и безопасность построены на:
+---
 
-- **ECDLP** (secp256k1) — для авторизации транзакций.
-- **SHA-256d** — для PoW (майнинг), Merkle-структуры и идентификаторов.
+# 3. ECDLP and SHA-256d
 
-Каждый **блок** требует $\sim 2^{32}$–$2^{33}$ попыток SHA-256d (network difficulty), но это **work**, not **security**. The security guarantee (impossibility of double-spend) comes from the economic cost of PoW **plus** the cryptographic impossibility of forging a signature without the private key.
+Биткоин **не** является «сетью хешей». Его консенсус и безопасность построены на:
 
-A transaction can have **multiple inputs → multiple signatures**. There is no architectural reason for «only one signature».
+*   **ECDLP** (secp256k1) — для авторизации транзакций.
+*   **SHA-256d** — для PoW (майнинг), Меркловских структур и идентификаторов.
+
+Каждый **блок** требует $\sim 2^{32}$–$2^{33}$ попыток SHA-256d (сложность сети), но это **работа (work)**, а не **безопасность**. 
+Гарантия безопасности (невозможность двойной траты) обеспечивается за счет экономической стоимости PoW **плюс** криптографическая невозможность подделать подпись без приватного ключа.
+Транзакция может иметь **множественные входы $\rightarrow$ множественные подписи**. Нет архитектурного обоснования для «одной подписи».
 
 ---
 
 ## 4. Квантовая угроза: Grover vs. Shor
 
-### Grover's algorithm (unstructured search)
+### Алгоритм Гровера (неструктурный поиск)
 
-- Даёт $\sqrt{N}$ speedup.
-- For SHA-256: preimage resistance drops from $2^{256}$ → $2^{128}$; collision resistance from $2^{128}$ → $\sim 2^{85}$.
-- For brute-forcing a 256-bit ECDSA key: $2^{256} \to 2^{128}$. **But** secp256k1 already has only $2^{128}$ security against classical ECDLP (Pollard's rho). So Grover **does not further degrade** ECDSA key security. It **does** degrade hash-based constructions.
+*   Дает прирост скорости $\sqrt{N}$.
+*   Для SHA-256: стойкость к обратным преобразованиям падает с $2^{256} \rightarrow 2^{128}$; стойкость к коллизии с $2^{128} \rightarrow \sim 2^{85}$.
+*   При грубой силе (brute-forcing) ключа ECDSA длиной 256 бит: $2^{256} \to 2^{128}$. **Но** secp256k1 уже имеет только $2^{128}$ безопасность против классического ECDLP (Метод Ро $\rho$ Полларда). Таким образом, Гровер **не ухудшает** безопасность ключа ECDSA. Он **ухудшает** только хэш-базированные конструкции.
 
-### Shor's algorithm (structured algebraic problem)
+### Алгоритм Шора (структурная алгебраическая задача)
 
-- Solves the **Elliptic Curve Discrete Logarithm Problem** in **polynomial time** $O((\log n)^3)$ (or similar).
-- Given a public key $Q = d \cdot G$, a quantum computer can **recover $d$**.
-- **This completely breaks ECDSA regardless of key length.** 128-bit, 256-bit, 512-bit — all broken.
-- A single valid signature is **not required**; the public key in the UTXO set is sufficient.
+*   Решает **Проблему дискретного логарифма эллиптической кривой** за **полиномиальное время** $O((\log n)^3)$ (или схоже).
+*   Учитывая публичный ключ $Q = d \cdot G$, квантовый компьютер может **восстановить $d$**.
+*   **Это полностью ломает ECDSA, независимо от длины ключа**. 128-битный, 256-битный, 512-битный — все сломаны.
+*   Одна корректная подпись **не является обязательной**; публичный ключ в наборе UTXO достаточен.
 
-> **Ключевой вывод:** The existential threat to Bitcoin is **Shor's algorithm applied to ECDLP**, not Grover.
-
----
-
-## 5. Does Bitcoin need to fear quantum computers?
-
-### Short-term (next 5–15 years)
-
-**No immediate risk**, because:
-
-- A fault-tolerant quantum computer capable of running Shor's on a 256-bit ECC group requires on the order of **~1 000 – 10 000 logical qubits** with high-fidelity gates.
-- In physical qubits (with surface-code error correction, ~1 000–10 000 physical per logical), this means **10⁶ – 10⁷+ physical qubits** at sufficient gate fidelity.
-- As of 2025, the largest demonstrated quantum processors are in the **~1 000–2 000 physical qubit** range (IBM, Google), without fault-tolerance.
-
-### Long-term / structural risk
-
-**Yes, a real risk exists:**
-
-- Once a sufficiently powerful QC exists, **every public key ever exposed** on-chain becomes a target. All UTXOs whose public key is visible (i.e., **already-spent** outputs, or P2PK outputs) can be drained.
-- **P2PKH** (legacy) addresses hide the public key until the first spend. The moment you spend, the key is revealed → window of vulnerability.
-- **P2WPKH / P2SH** have the same property.
-- **Taproot (P2TR)**: the internal key is hidden in the commitment, but still revealed on spend.
-- **Unspent UTXOs with a visible public key** (e.g., P2PK, or any spent-then-received pattern) are immediately recoverable.
-
-### Timing risk
-
-The danger is not just «QC breaks the key» but the **lookback window**: an attacker with a QC can scan the entire blockchain history and steal funds from any address where the public key is on-chain.
+> **Ключевой вывод:** Экзистенциальная угроза для Биткоина — это **алгоритм Шора, примененный к ECDLP**, а не Гровер.
 
 ---
 
-## 6. Mitigation strategies and their complexities
+## 5. Нужно ли Биткоину бояться квантовых компьютеров?
 
-| Approach | How it helps | Complexity / Limitations |
-|---|---|---|
-| **Spend before QC exists** | Removes funds from vulnerable UTXOs | Requires coordinated global action; orphaned coins remain |
-| **Taproot (Schnorr)** | Hides public key in commitment until spend; enables script flexibility | **NOT post-quantum.** Still secp256k1. Reduces exposure window but doesn't solve ECDLP |
-| **MuSig2 / Schnorr multisig** | Aggregates signatures; reduces on-chain data | **NOT post-quantum.** Same algebraic structure |
-| **Post-quantum signature scheme** (e.g., CRYSTALS-Dilithium, FALCON, SPHINCS+) | Replaces ECC with lattice- or hash-based signatures, immune to Shor | Requires **hard fork** (new consensus rule). Changes key sizes (Dilithium-2: ~1.3 kB public key). Breaks backward compatibility. Massive implementation/audit burden. Network effects: all nodes, wallets, exchanges must upgrade |
-| **Hybrid (ECC + PQC) signatures** | Security if *either* scheme is broken | Doubles signature size; two schemes to audit; still needs protocol change |
-| **Hash-based (Merkle) commitments / state channels** | Reduces on-chain exposure to hash values | Doesn't replace the need for a signature to claim funds; only delays exposure |
-| **Protocol-level: quantum-resistant consensus** | Redesign PoW/consensus to be QC-safe | Extreme; changes the fundamental economic model |
+### Краткосрочный срок (следующие 5–15 лет)
 
-### Specific challenges of a post-quantum upgrade
+**Нет немедленного риска**, потому что:
 
-1. **Consensus compatibility:** A soft-fork cannot introduce a new signature type that old nodes reject. A **hard fork** is likely needed, splitting the community (see: Bitcoin Cash, Ethereum PoS transition).
-2. **Key migration:** Existing UTXOs use secp256k1 keys. Migrating requires a one-time spend (which reveals the key → vulnerable). A **coinbase-epoch** or **emergency activation** mechanism would be needed.
-3. **Implementation security:** Lattice-based schemes (e.g., Dilithium) have subtle side-channel and parameter-tuning issues. A single implementation bug = total loss.
-4. **Standardisation:** NIST PQC standards (2024) are recent; long-term audit trail is short.
-5. **Wallet/ecosystem adoption:** Hardware wallets (Ledger, Trezor), exchange cold storage, and mining pools all need firmware/firmware updates.
+*   Квантовый компьютер с отказоустойчивостью, способный запустить Шора на 256-битную ECC группу, требует порядка **~1 000 – 10 000 логических кубитов** с высококачественными гейтами.
+*   При физических кубитах (с коррекцией ошибок по поверхностному коду, $\sim 1 000–10 000$ физических на 1 логический) это означает **$10^6 – 10^7+$ физических кубитов** при достаточной точности гейта.
+*   На данный момент (по состоянию на 2025 год), крупнейшие продемонстрированные квантовые процессоры находятся в диапазоне **$\sim 1 000–2 000$ физических кубитов** (IBM, Google), без отказоустойчивости.
 
----
+### Долгосрочный / структурный риск
 
-## 7. OWASP / Security checklist for the answer
+**Да, существует реальный риск:**
 
-- **CWE-330 (Use of Insufficiently Random Values):** ECDSA nonce $k$ must come from a CSPRNG. Reuse or bias → key leak (classical).
-- **CWE-326 (Inadequate Encryption Strength):** 128-bit security is sufficient classically but **insufficient against Shor**.
-- **CWE-757 (Selection of Cryptographic Algorithm):** secp256k1 is appropriate **today**; becomes obsolete under a QC threat model.
-- **Side-channel resistance:** libsecp256k1 and Bitcoin Core implement constant-time scalar multiplication; wallet firmware must maintain this.
-- **Key management:** Private keys must never be exposed in plaintext. A QC attacker needs only the **public** key, so even «secure» key storage doesn't help if the key is on-chain.
+*   Как только появится достаточно мощный КЦ, **любой публичный ключ, когда-либо раскрытый** в блокчейне, становится целью. Все UTXO, чей публичный ключ виден (т.е. **уже потраченные** выходы, или P2PK выходы), могут быть использованы.
+*   **P2PKH** (унаследованный) адрес скрывает публичный ключ до первой транзакции. Как только вы проводите транзакцию, ключ раскрывается $\rightarrow$ окно уязвимости.
+*   **P2WPKH / P2SH** имеют аналогичное свойство.
+*   **Taproot (P2TR):** Внутренний ключ скрыт в обязательстве (commitment), но раскрывается при проведении транзакции.
+*   **Неиспользованные UTXO с видимым публичным ключом** (например, P2PK, или паттерн, полученный после расхода) могут быть немедленно восстановлены.
+
+### Риск времени
+
+Угроза не просто в том, что «КЦ ломает ключ», а в **окне обратного поиска**: противник с КЦ может сканировать всю историю блокчейна и украсть средства с любого адреса, где публичный ключ указан в блокчейне.
 
 ---
 
-## 8. Conclusion
+## 6. Стратегии смягчения и их сложности
 
-- **secp256k1** is a 256-bit Koblitz elliptic curve over $\mathbb{F}_p$ providing **128-bit classical security** against ECDLP.
-- Bitcoin's security rests primarily on **ECDSA (asymmetric crypto)**, not on «lots of hashing». SHA-256d serves PoW, Merkle integrity, and address derivation — important, but not the primary security anchor.
-- The **existential quantum threat** is **Shor's algorithm**, which breaks ECDLP in polynomial time. Grover's algorithm degrades hash security but does **not** further weaken secp256k1 below its current 128-bit level.
-- Bitcoin does **not** need to fear a quantum computer in the next 1–2 decades (hardware gap). However, the **structural vulnerability is real**: any on-chain public key is a permanent target once a QC is available.
-- **Taproot and MuSig2 are not post-quantum solutions.** A true fix requires a protocol-level migration to a quantum-resistant signature scheme (lattice-, hash-, or multivariate-based), which entails a hard fork, ecosystem-wide migration, and years of audit.
-- The most pragmatic short-term mitigation: **spend from exposed-key UTXOs** before a QC is operational, and design future wallets to **minimise on-chain public-key exposure** (e.g., P2TR with key-path-only spending).
+| Подход | Чем помогает | Сложности / Ограничения |
+| :--- | :--- | :--- |
+| **Тратить до существования КЦ** | Выводит средства из уязвимых UTXO | Требует скоординированного глобального действия; потерянные монеты остаются |
+| **Taproot (Schnorr)** | Скрывает публичный ключ в обязательстве до транзакции; обеспечивает гибкость скриптов | **НЕ постквантовый.** Все еще использует secp256k1. Уменьшает окно воздействия, но не решает ECDLP |
+| **MuSig2 / Schnorr мультисигнал** | Агрегирует подписи; уменьшает данные в блокчейне | **НЕ постквантовый.** Та же алгебраическая структура |
+| **Постквантовая схема подписи** (например, CRYSTALS-Dilithium, FALCON, SPHINCS+) | Заменяет ECC на подписи, основанные на решетках или хэше, устойчивые к Шору | Требует **жесткого форка** (новая правило консенсуса). Меняет размеры ключа (Dilithium-2: $\sim 1.3$ kB публичный ключ). Разрывает обратную совместимость. Огромное бремя реализации/аудита. Сетевые эффекты: все узлы, кошельки, биржи должны обновиться |
+| **Гибридные (ECC + PQC) подписи** | Безопасность, если *любой* метод нарушен | Удвоение размера подписи; две схемы для аудита; все равно требует изменения протокола |
+| **Хэш-базированные (Merkle) обязательства / каналы состояния** | Уменьшает воздействие на блокчейн до хэшевых значений | Не заменяет необходимость подписи для получения средств; только задерживает раскрытие |
+| **Протокольный уровень: квантово-устойчивый консенсус** | Переработка PoW/консенсуса для устойчивости к КЦ | Крайне сложно; меняет фундаментальную экономическую модель |
+
+### Конкретные сложности по апгрейду
+
+1.  **Совместимость консенсуса:** Мягкий форк не может ввести новый тип подписи, который старые узлы отклонят. Потребуется **жесткий форк**, разделяющий сообщество.
+2.  **Миграция ключей:** Существующие UTXO используют ключи secp256k1. Миграция требует одноразового расхода (что раскрывает ключ $\rightarrow$ становится уязвимым). Потребуется механизм **coinbase-epoch** или **экстренная активация**.
+3.  **Безопасность реализации:** Решетчатые схемы (например, Dilithium) имеют тонкие проблемы с боковыми каналами и настройкой параметров. Одна ошибка реализации = полная потеря.
+4.  **Стандартизация:** NIST PQC стандарты (2024) еще недавние; долгосрочный аудиторский след неполноценен.
+5.  **Принятие в экосистеме:** Аппаратные кошельки (Ledger, Trezor), холодное хранение бирж и майнинговые пулы должны иметь обновления прошивки/прошивки.
 
 ---
 
-*The answer above has been checked for factual accuracy against the NIST FIPS 186-5 (ECDSA), SEC 2 (secp256k1 parameters), NIST PQC Final Standards (2024), and OWASP Cryptographic Storage Cheat Sheet. No hallucinated parameters or algorithm names are included.*
+## 7. Чек-лист безопасности (OWASP)
+
+*   **CWE-330 (Использование недостаточно случайных значений):** Неонце $k$ для ECDSA должен поступать из CSPRNG. Повторное использование или смещение $\rightarrow$ утечка ключа (классический).
+*   **CWE-326 (Неадекватная сила шифрования):** 128-битная безопасность достаточна классически, но **недостаточна против Шора**.
+*   **CWE-757 (Выбор криптоалгоритма):** secp256k1 является подходящим **сегодня**; становится устаревшим при модели квантовой угрозы.
+*   **Устойчивость к боковым каналам:** libsecp256k1 и Bitcoin Core выполняют умножение скаляра в фиксированное время; прошивка кошелька должна это обеспечивать.
+*   **Управление ключами:** Приватные ключи не должны раскрываться в открытом виде. Атакующий с КЦ нуждается только в **публичном** ключе, поэтому даже «защищенное» хранение ключа не поможет, если ключ уже указан в блокчейне.
+
+---
+
+## 8. Заключение
+
+*   **secp256k1** — это 256-битная эллиптическая кривая Коблица над $\mathbb{F}_p$, предоставляющая **128-битовую классическую безопасность** против ECDLP.
+*   Безопасность Биткоина в основном основана на **ECDSA (асимметричное шифрование)**, а не на «множестве хешей». SHA-256d служит для PoW, Меркловой целостности и вывода адресов $\rightarrow$ это важно, но это не основной якорь безопасности.
+*   **Экзистенциальная квантовая угроза** — это **алгоритм Шора**, который ломает ECDLP за полиномиальное время. Алгоритм Гровера снижает безопасность хэша, но **не** ухудшает secp256k1 ниже ее текущего 128-битного уровня.
+*   Биткоину не нужно бояться квантовых компьютеров в ближайшие 1–2 десятилетия (проблема с оборудованием). Однако **структурная уязвимость реальна**: любой публичный ключ в блокчейне является постоянной мишенью, как только КЦ будет доступен.
+*   **Taproot и MuSig2 не являются постквантовыми решениями**. Реальное решение требует миграции на криптографическую схему, устойчивую к квантовым вычислениям (на основе ресетей или хэша), что предполагает жесткий форк, миграцию всей экосистемы и годы аудита.
+*   Наиболее прагматичное краткосрочное смягчение: **расходовать средства с адресов с раскрытым ключом** до того, как КЦ станет оперативным, и проектировать будущие кошельки так, чтобы **минимизировать воздействие публичных ключей в блокчейне** (например, P2TR с расходом по пути ключа).
+
+
+Поскольку вы снова просите перевод, я повторю **самый полный и технически точный перевод** текста, который вы предоставили ранее.
+
+---
+
+# Что делать владельцам BTC в условиях квантовой угрозы
+
+## Главное: не паникуйте
+
+Квантовый компьютер, способный взломать (break) `secp256k1`, требует **$\sim 2000–5000$ логических кубитов** с хорошим исправлением ошибок. Текущие машины имеют около $\sim 1000$ «зашумленных» (noisy) кубитов (без полезного исправления ошибок). Реалистичный срок — **2030-е – 2040-е годы** в самом раннем случае. У вас достаточно времени.
+
+## Практические шаги (сейчас $\rightarrow$ в ближайшем будущем)
+
+**1. Не используйте адреса повторно**
+*   При расходовании средств с адреса типа P2WPKH или P2SH, его публичный ключ попадает в блокчейн. Квантовый компьютер может его тогда «похитить».
+*   Используйте **новый, свежий адрес для каждого входящего платежа** или каждого изъятия.
+*   Это особенно важно для долгосрочных накоплений.
+
+**2. Предпочтение адресам Taproot (Bech32m, P2TR)**
+*   Taproot скрывает публичный ключ до момента, когда средства будут израсходованы.
+*   Это дает вам окно: злоумышленник должен ждать, пока вы фактически транслируете транзакцию, и после этого у него есть лишь ограниченное время для действия.
+
+**3. Хранение монет в холодном хранилище с свежими публичными ключами**
+*   Используйте аппаратный кошелек (Ledger, Trezor, BitBox02, Airbitz и т.п.) или офлайн-бумажный кошелек.
+*   Генерируйте адрес **в полностью изолированной (air-gapped)** системе, чтобы он не был раскрыт до момента, когда вы готовы проводить транзакцию.
+*   Избегайте длительного простоя на одном адресе, если сумма значительна.
+
+**4. Используйте мультисигнал (multisig) для крупных сумм**
+*   2-из-3 или 3-из-5 с ключами на разных устройствах/местах.
+*   Это не меняет квантово-математические расчеты, но повышает практический барьер.
+
+**5. Диверсифицировать хранение и локацию**
+*   Не храните все BTC на одной бирже или в одном аппаратном кошельке.
+*   Биржи сами по себе являются слабым местом: если противник может вызвать квантовый форк, горячие кошельки бирж будут первыми уязвимы.
+
+**6. Следить за экосистемой, не усложнять излишне**
+*   Следите за BIPs, записями релизов Bitcoin Core и серьезными разработчиками (например, обсуждениями BIP340/Taproot-супрессивов, постквантовых мягких форков).
+*   PQ-апгрейд придет в виде **мягкого форка** — вы не потеряете монеты, если будете следовать консенсусу. Если вы управляете узлом или запускаете полный узел, держите его в актуальном состоянии.
+
+## Когда действительно появится квантовый компьютер
+
+Критический момент — это момент, когда такая машина будет оперативной. В этот момент:
+
+1.  **Переведите монеты на совершенно новые адреса** (предпочтение Taproot), которые не использовались ранее.
+2.  **Проведите транзакцию в течение часов или минут**, а не дней — противник видит публичный ключ при трансляции и имеет «разовое окно».
+3.  Если был активирован **постквантовый мягкий форк** (подписи, основанные на решетках/хэше), мигрируйте через обновленный кошелек.
+4.  Избегайте **повторно используемых публичных ключей** в старом формате — они являются «бесплатными деньгами» для противника.
+
+## Что НЕ следует делать
+
+*   ❌ Не продавайте панически сейчас. Ни один квантовый компьютер не может делать это сегодня.
+*   ❌ Не переключайтесь на неизвестные «квантово-защищенные альткоины» — большинство имеют более слабый уровень безопасности и ликвидность.
+*   ❌ Не доверяйте «квантово-защищенной бирже» — они все еще используют классические ключи на стороне сервера и могут быть атакованы другими способами.
+*   ❌ Не удаляйте все свои сид-фразы и не полагайтесь на один адрес вечно — вы потеряете преимущество «свежего адреса».
+
+## Резюме (TL;DR)
+
+> Используйте **Taproot (P2TR)** + **холодное хранение** + **свежие адреса** + **мультисигнал** для крупных сумм, поддерживайте узел/кошелек в актуальном состоянии и не используйте адреса повторно. Эта комбинация нейтрализует квантовую угрозу для любого реалистичного срока. Единственный настоящий «фикс» — это будущий PQ-мягкий форк на самом Биткоине, который будет решением консенсуса, а не чем-то, что вы делаете в одиночку.
+
