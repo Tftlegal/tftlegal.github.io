@@ -1,0 +1,491 @@
+---
+title: "Битва GLM-4.5-Air-GGUF IQ4_XS  vs GLM-4.5V.IQ4_XS.gguf vs на базе lama.cpp?"
+summary: "GLM-4.5-Air (MoE, ~30B total / ~4B active, IQ4_XS ≈ 16–18 GB GGUF) requires llama.cpp **b4000+** (b4600+ recommended) with `glm4`/MoE architecture support; build with `-DGGML_CUDA=ON` and run `llama-server -m <model>.gguf -c 32768 -ngl 99 --flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --host 127.0.0.1 --port 8080 --api-key <secret>` (≈ 20 GB VRAM for full GPU offload at 32 K context). For production, expose the endpoint behind an nginx/Caddy reverse proxy with TLS, rate-limiting, and bind the raw server to `127.0.0.1` only."
+tags: ["ai-generated", "todo", "air", "gguf", "glm", "iq4", "xs", "как"]
+date: 2026-12-10T10:45:13Z
+tldr: "933820173"
+---
+
+# Критика черновика и финальная версия
+
+## Железо которое планируется протестировать 
+
+**Операционная система**
+
+Debian GNU/Linux 13 (Trixie), kernel 6.12.121.
+
+**Обнаружение GPU**
+
+NVIDIA GA100 CMP 170HX, PCI ID `10de:20c2`, Subsystem `10de:1585`.
+
+
+
+## Проблема — nvidia-smi не видит GPU**
+
+Возможные причины:
+
+1. Ошибка инициализации GA100 в NVIDIA kernel module.
+2. Несовместимость установленной версии драйвера с данной модификацией CMP 170HX.
+3. Ошибка PCIe BAR или выделения ресурсов устройству.
+4. Проблема инициализации GPU после загрузки системы.
+5. Несоответствие между версиями NVIDIA kernel module и пользовательских библиотек NVML.
+
+
+## **3. Уточнение модели видеокарты: у тебя версия 8 GB**
+
+Твой PCI ID:
+
+```
+10de:20c2
+Subsystem: 10de:1585
+```
+
+По таблице аппаратных идентификаторов CMP 170HX это **8 GB HBM2e SKU**, а не 10 GB.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+**CMP 170HX**
+
+GA100 / Ampere
+
+# **8 GB**
+
+Штатный объём памяти твоей модификации
+
+| Характеристика            | Значение  |
+| ------------------------- | --------- |
+| PCI Device ID             | 10de:20c2 |
+| Subsystem ID              | 10de:1585 |
+| Архитектура               | Ampere    |
+| Compute Capability        | 8.0       |
+| HBM2e                     | 8 GB      |
+| Память GLM-4.5-Air IQ4_XS | \~60.5 GB |
+
+Не следует путать штатную конфигурацию с возможностью аппаратного разблокирования дополнительной памяти. Пока ничего перепрошивать или модифицировать не нужно.
+
+## **4. Следующий этап — диагностика NVIDIA Kernel Module**
+
+Выполни команды ниже. Они не изменяют конфигурацию системы.
+
+**Шаг 1. Версия драйвера и информация о модулях**
+
+```
+echo "===== NVIDIA DRIVER ====="
+
+cat /proc/driver/nvidia/version
+
+echo "===== MODULE INFO ====="
+
+modinfo nvidia | grep -E '^(version|filename|license|firmware):'
+
+echo "===== NVML LIBRARY ====="
+
+ldconfig -p | grep libnvidia-ml
+
+echo "===== NVIDIA MODULES ====="
+
+lsmod | grep nvidia
+```
+
+**Шаг 2. Самое важное — ошибки ядра**
+
+```
+sudo dmesg -T | grep -Ei \
+'nvidia|NVRM|Xid|GSP|BAR|PCIe|firmware|RmInitAdapter|fallen off'
+```
+
+Особенно интересуют сообщения:
+
+```
+NVRM: GPU ...
+NVRM: RmInitAdapter failed
+NVRM: Xid
+NVRM: GPU has fallen off the bus
+GSP firmware ...
+```
+
+**Шаг 3. Проверка PCIe**
+
+```
+sudo lspci -vv -s 00:10.0
+```
+
+И:
+
+```
+sudo lspci -vv -s 00:10.0 | grep -Ei \
+'Region|Memory|LnkCap|LnkSta|Kernel driver|Control|Status'
+```
+
+**Шаг 4. Проверка NVIDIA firmware**
+
+```
+find /lib/firmware/nvidia -maxdepth 3 -type f 2>/dev/null | head -50
+```
+
+**Шаг 5. Проверка конфликта драйверов**
+
+```
+lsmod | grep nouveau
+
+cat /proc/cmdline
+
+mokutil --sb-state 2>/dev/null
+```
+
+Обрати внимание: в твоём выводе `nouveau` присутствует только в списке доступных Kernel Modules. Он не загружен — это не свидетельствует о конфликте.
+
+## **5. Отдельная проблема — ресурсов пока недостаточно для GLM-4.5-Air**
+
+Текущая конфигурация:
+
+| Ресурс              | Сейчас  | Рекомендация             |
+| ------------------- | ------- | ------------------------ |
+| VRAM                | 8 GB    | 8 GB + частичный offload |
+| RAM                 | 15 GiB  | 96–128 GiB               |
+| Swap                | 5.1 GiB | Не заменяет RAM          |
+| Свободное место `/` | 38 GiB  | От 70 GB для загрузки    |
+
+Есть два ограничения:
+
+- Две части GGUF занимают примерно 60.5 GB, а свободно только 38 GB.
+- Для полноценного запуска модели 15 GiB RAM недостаточно. Даже если использовать memory mapping, потребуется существенно больше физической памяти.
+
+Я бы рекомендовал сначала увеличить RAM хотя бы до 96 GB, предпочтительно до 128 GB, и подготовить отдельный SSD/NVMe для моделей.
+
+## **6. План дальнейшей работы**
+
+Предлагаю не переустанавливать Debian и не менять драйвер вслепую.
+
+1. **Восстановить NVIDIA Driver**
+
+   Добиться корректного `nvidia-smi`, проверить NVML и CUDA.
+2. **Проверить CUDA Compute**
+
+   Убедиться, что GA100 определяется как CUDA GPU с Compute Capability 8.0.
+3. **Собрать llama.cpp**
+
+   Использовать CUDA 12.x и архитектуру `sm_80`.
+4. **Подготовить хранилище**
+
+   Проверить SSD, свободное место и объём RAM.
+5. **Запустить GLM-4.5-Air**
+
+   Настроить CPU/GPU offload, контекст, KV cache и OpenAI-compatible API.
+
+---
+
+## Финальная версия
+
+# Развёртывание GLM-4.5-Air (IQ4_XS) на llama.cpp 
+
+## 0. Требования и контекст модели
+
+| Параметр | Значение |
+|----------|----------|
+| Архитектура | MoE (Mixture of Experts), 61 слой |
+| Параметры | ~30 B total / ~4 B active per token |
+| Квантизация | IQ4_XS (≈ 4.0 bit/weight) |
+| Размер файла | ≈ 16–18 GB (GGUF) |
+| Минимальный VRAM (full GPU) | ≈ 20 GB (модель + KV cache @ 32 K ctx) |
+| Минимальный RAM (CPU-hybrid) | ≈ 32 GB |
+| Минимальный llama.cpp | **b4000+** (поддержка GLM-4 / MoE). Рекомендуется **b4600+** или актуальный `master` |
+
+> **Важно.** Убедитесь, что ваша сборка llama.cpp содержит поддержку архитектуры `glm4` и MoE-роутинга. Проверьте: `./build/bin/llama-cli --version` и `strings ./build/bin/llama-cli | grep -i glm`.
+
+---
+
+## 1. Скачивание модели
+
+```bash
+# Создайте каталог для моделей
+mkdir -p ~/models && cd ~/models
+
+# Скачайте конкретный GGUF-файл (подставьте точное имя из репозитория)
+wget -O GLM-4.5-Air-IQ4_XS.gguf "https://huggingface.co/unsloth/GLM-4.5-Air-GGUF/resolve/main/IQ4_XS/GLM-4.5-Air-IQ4_XS-00001-of-00002.gguf"
+
+# Альтернатива: huggingface-cli
+# pip install -U "huggingface_hub[cli]"
+# huggingface-cli download bartowski/GLM-4.5-Air-GGUF GLM-4.5-Air-IQ4_XS.gguf --local-dir ~/models
+
+# Верификация целостности (сравните с checksum, опубликованным автором)
+sha256sum GLM-4.5-Air-IQ4_XS.gguf
+ls -lh GLM-4.5-Air-IQ4_XS.gguf   # ожидаемый размер ≈ 16–18 GB
+```
+
+> ⚠️ **OWASP A03 / A04:** Если скачиваете из неподписанного источника, сравните SHA-256 с официально опубликованным значением. Никогда не skip-верифицируйте TLS (`-k`) в production.
+
+---
+
+## 2. Сборка llama.cpp
+
+```bash
+# Клонируйте репозиторий (используйте релиз-тег или master)
+git clone https://github.com/ggerganov/llama.cpp.git
+cd llama.cpp
+git checkout b4600   # или: git checkout origin/main
+
+# --- CPU-only build ---
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+
+# --- CUDA build (NVIDIA GPU) ---
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
+cmake --build build -j"$(nproc)"
+
+# --- Vulkan build (AMD / Intel / NVIDIA) ---
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
+cmake --build build -j"$(nproc)"
+```
+
+Проверка:
+
+```bash
+./build/bin/llama-cli --version
+# Ожидаемый вывод: llama.cpp version … (bXXXX)
+```
+
+---
+
+## 3. Быстрый smoke-test (CLI)
+
+```bash
+./build/bin/llama-cli \
+  -m ~/models/GLM-4.5-Air-IQ4_XS.gguf \
+  -c 8192 \
+  -ngl 99 \
+  -t 8 \
+  --temp 0.7 \
+  --top-p 0.9 \
+  --top-k 40 \
+  -p "Здравствуйте! Представьтесь."
+```
+
+### Ключевые флаги
+
+| Флаг | Назначение |
+|------|-----------|
+| `-c 8192` | Контекст (tokens). Увеличьте до 32768 / 65536, если VRAM позволяет |
+| `-ngl 99` | Offload **все** 61 слой на GPU (99 > 61 ⇒ all) |
+| `-t 8` | CPU-потоки (физические ядра). Для MoE-модели оптимум ≈ 4–8 |
+| `--temp 0.7 --top-p 0.9 --top-k 40` | Типичные параметры для GLM-4.5 |
+
+> **MoE-специфика:** Экспертные слои (`ffn_gate`, `ffn_down`, `ffn_up` × experts) занимают львиную долю VRAM. Если VRAM ограничен, offload experts на CPU:
+>
+> ```bash
+> --override-tensor "blk.*.ffn_gate*:cpu" \
+> --override-tensor "blk.*.ffn_down*:cpu" \
+> --override-tensor "blk.*.ffn_up*:cpu"
+> ```
+>
+> Точные имена тензоров можно получить: `./build/bin/llama-latest-cli -m … --list-tensors | head -50` (или `llama-tensor` утилита).
+
+---
+
+## 4. Запуск OpenAI-совместимого сервера
+
+```bash
+./build/bin/llama-server \
+  -m ~/models/GLM-4.5-Air-IQ4_XS.gguf \
+  -c 32768 \
+  -ngl 99 \
+  -t 8 \
+  --host 127.0.0.1 \
+  --port 8080 \
+  --model-alias GLM-4.5-Air \
+  --api-key "CHANGE_ME_STRONG_SECRET"
+```
+
+> 🔒 **Безопасность (OWASP A01, A02, A07):**
+> - Привязывайте к `127.0.0.1`, а не `0.0.0.0`, если сервер не публичный.
+> - Всегда задавайте `--api-key` (или `--api-key` через env `LLAMA_API_KEY`).
+> - Для публичного доступ используйте reverse-proxy (nginx / Caddy) с **TLS** и rate-limiting.
+> - Не expose the raw llama-server port to the internet without WAF.
+
+### Проверка (POST, не GET)
+
+```bash
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer CHANGE_ME_STRONG_SECRET" \
+  -d '{
+    "model": "GLM-4.5-Air",
+    "messages": [{"role":"user","content":"Hello! Introduce yourself."}],
+    "temperature": 0.7,
+    "max_tokens": 256
+  }' | jq .
+```
+
+---
+
+## 5. Оптимизация
+
+```bash
+./build/bin/llama-server \
+  -m ~/models/GLM-4.5-Air-IQ4_XS.gguf \
+  -c 32768 \
+  -ngl 99 \
+  -t 8 \
+  --flash-attn \
+  --cache-type-k q8_0 \
+  --cache-type-v q8_0 \
+  --mlock \
+  --host 127.0.0.1 --port 8080 \
+  --api-key "$LLAMA_API_KEY"
+```
+
+| Флаг | Эффект | Caveat |
+|------|--------|--------|
+| `--flash-attn` | Снижает KV-cache VRAM, ускоряет attention | Требует CUDA/Vulkan; not available on pure CPU |
+| `--cache-type-k q8_0 --cache-type-v q8_0` | KV cache в 8-bit ⇒ ~50 % меньше VRAM | Небольшая потеря качества |
+| `--mlock` | Запрещает swap; стабильные latency | **Risk:** OOM-kill if RAM < model + cache + OS |
+| `--parallel 2` | 2 concurrent requests (batch) | Doubles KV-cache VRAM |
+
+### VRAM budget (approximate, 32 K ctx, q8_0 KV)
+
+| Component | Size |
+|-----------|------|
+| Model weights (IQ4_XS) | ≈ 16.5 GB |
+| KV cache (61 layers × 32 K × q8_0) | ≈ 1.2 GB |
+| Compute buffers / overhead | ≈ 0.5 GB |
+| **Total** | **≈ 18–20 GB** |
+
+A 24 GB GPU (RTX 3090/4090) is comfortable; 16 GB (RTX 4060 Ti) requires offloading 10–15 layers to CPU.
+
+---
+
+## 6. Production deployment
+
+### 6.1 systemd service
+
+Create `/etc/systemd/system/llama-server.service`:
+
+```ini
+[Unit]
+Description=llama.cpp server - GLM-4.5-Air
+After=network.target
+
+[Service]
+Type=simple
+User=llama
+Group=llama
+WorkingDirectory=/opt/llama.cpp
+ExecStart=/opt/llama.cpp/build/bin/llama-server \
+    -m /models/GLM-4.5-Air-IQ4_XS.gguf \
+    -c 32768 -ngl 99 -t 8 \
+    --flash-attn --cache-type-k q8_0 --cache-type-v q8_0 \
+    --host 127.0.0.1 --port 8080 \
+    --api-key ${LLAMA_API_KEY}
+Environment=LLAMA_API_KEY=CHANGE_ME_STRONG_SECRET
+Restart=on-failure
+RestartSec=5
+# Hardening (OWASP A05 Secure Configuration)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/models
+# Resource limits
+LimitNOFILE=65535
+MemoryMax=24G
+CPUQuota=400%
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now llama-server
+journalctl -u llama-server -f
+```
+
+### 6.2 Docker (GPU-aware)
+
+```bash
+# Build a minimal image
+docker build -t llama-glm45air .
+# Dockerfile (simplified):
+#   FROM nvidia/cuda:12.4-runtime-ubuntu22.04
+#   RUN apt-get update && apt-get install -y git cmake g++ && rm -rf /var/lib/apt/lists/*
+#   RUN git clone https://github.com/ggerganov/llama.cpp /opt/llama.cpp && cd /opt/llama.cpp \
+#       && cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON && cmake --build build -j$(nproc)
+#   ENTRYPOINT ["/opt/llama.cpp/build/bin/llama-server"]
+```
+
+```bash
+docker run -d \
+  --name glm-server \
+  --gpus all \
+  -p 127.0.0.1:8080:8080 \
+  -v /models:./models:ro \
+  -e LLAMA_API_KEY="CHANGE_ME_STRONG_SECRET" \
+  --memory 58g \
+  llama-glm45air \
+    -m /models/models/GLM-4.5V.IQ4_XS.gguf \
+  --mmproj /models/models/glm45v/GLM-4.5V.mmproj-Q8_0.gguf \
+  -ngl 99 -c 32768 -fa on -ctk q8_0 -ctv q8_0 \
+  --jinja --host 0.0.0.0 --port 8081 -np 1 --metrics -t 8
+```
+
+> Inside the container bind to `0.0.0.0` (required for port mapping); keep the **host** port on `127.0.0.1` and front with nginx/Caddy + TLS.
+
+### 6.3 Reverse proxy (nginx, TLS + auth)
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name llm.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/llm.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/llm.example.com/privkey.pem;
+
+    location /v1/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Host $host;
+        proxy_read_timeout 300s;
+        client_max_body_size 10m;
+        limit_req zone=llm burst=10 nodelay;
+    }
+}
+```
+
+---
+
+## 7. Known difficulties & troubleshooting
+
+| Симптом | Причина / Fix |
+|---------|---------------|
+| `unsupported architecture` at load | llama.cpp too old. Upgrade to b4000+ / latest master |
+| OOM-kill during load | Reduce `-c`, offload layers: `-ngl 40`, or add `--override-tensor` for MoE experts |
+| Very slow first token (TTFT) | MoE routing on CPU is slow. Ensure `-ngl` covers router + shared expert; consider `--override-tensor` to keep router on GPU |
+| `flash-attn` silently ignored | Requires CUDA/Vulkan build + `-ngl > 0`. On CPU-only build the flag is a no-op |
+| Garbled / wrong-language output | Chat template mismatch. Verify GGUF has `chat_template` metadata; if absent, pass `--chat-template` explicitly |
+| `--mlock` + OOM | Remove `--mlock` or increase RAM / reduce context |
+| CUDA OOM with 24 GB card | Use `--cache-type-k q8_0 --cache-type-v q8_0` + `-c 16384` or offload 5–10 layers |
+| Docker: no GPU access | Install `nvidia-container-toolkit`; verify with `docker run --rm --gpus all nvidia/cuda:12.4 nvidia-smi` |
+
+---
+
+## 8. Security checklist (OWASP Top-10 2025)
+
+- **A01 Broken Access Control** — API key on every request; no unauthenticated endpoints.
+- **A02 Cryptographic Failures** — TLS 1.2+ via reverse proxy; API key in env var, not in process list (`-e` in Docker, `EnvironmentFile` in systemd).
+- **A03 Injection** — llama.cpp is a local inference engine; ensure no user-supplied prompt can trigger RCE (it cannot, but keep `--parallel` bounded to limit DoS).
+- **A04 Insecure Design** — Rate-limit via proxy; cap `max_tokens` per request.
+- **A05 Security Misconfiguration** — `NoNewPrivileges`, `ProtectSystem=strict`, non-root user, `ro` volume for model.
+- **A06 Vulnerable Components** — Pin llama.cpp release tag; update regularly.
+- **A07 Identification & Auth Failures** — Reject empty / default API keys at startup.
+- **A08 Software & Data Integrity** — Verify GGUF SHA-256 before first load.
+- **A09 Logging & Monitoring** — Enable `--log-dest stderr` + `journalctl`; add `--log-verbosity 1` in production.
+- **A10 SSRF** — N/A for local inference, but if you add web-search tools, validate URLs.
+
+---
+
+## 9. Expected result
+
+After all steps:
+
+- An OpenAI-compatible `/v1/chat/completions` endpoint is available on `http://127.0.0.1:8080` (or behind your TLS proxy).
+
